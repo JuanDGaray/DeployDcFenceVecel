@@ -1,5 +1,9 @@
+import re
+import html
 from decimal import Decimal
+from io import BytesIO
 
+from django.http import HttpResponse
 from django.shortcuts import render, get_object_or_404
 from django.contrib.auth.decorators import login_required
 from ..models import Customer, Project, User, TaskProject, RealCostProject, Notification, ProductionChangeLog
@@ -111,6 +115,258 @@ def _production_budget_rows(data_preview, change_orders):
                 'amount': line['amount'],
             })
     return rows
+
+
+_MONEY_NUMBER = re.compile(r'-?\d+(?:\.\d+)?')
+_CONCEPT_ID = re.compile(r'^\s*(ID)\s*(\d+)', re.IGNORECASE)
+
+
+def _parse_money(value):
+    if value is None or value == '':
+        return Decimal('0')
+    if isinstance(value, Decimal):
+        return value
+    if isinstance(value, (int, float)):
+        return Decimal(str(value))
+    text = str(value).replace('$', '').replace(',', '')
+    match = _MONEY_NUMBER.search(text)
+    if not match:
+        return Decimal('0')
+    return Decimal(match.group(0))
+
+
+def _concept_id(name):
+    match = _CONCEPT_ID.match(name or '')
+    if not match:
+        return ''
+    return f'{match.group(1).upper()}{match.group(2)}'
+
+
+def _concept_estimate(name):
+    """Last parenthetical amount on a budget line, e.g. '(3020)'."""
+    chunks = re.findall(r'\(([^)]*)\)', name or '')
+    for chunk in reversed(chunks):
+        match = _MONEY_NUMBER.search(chunk.replace(',', ''))
+        if match:
+            return Decimal(match.group(0))
+    return None
+
+
+def _invoice_pairs(bucket):
+    if not isinstance(bucket, dict):
+        return
+    if 'costValue' in bucket:
+        yield '', bucket
+        return
+    for description, data in bucket.items():
+        if isinstance(data, dict) and 'costValue' in data:
+            yield description, data
+        elif isinstance(data, dict):
+            for nested_name, nested in _invoice_pairs(data):
+                label = f'{description} / {nested_name}' if nested_name else str(description)
+                yield label, nested
+
+
+def _invoices_for(real_items, parent_name, concept_name):
+    parent = real_items.get(parent_name) if isinstance(real_items, dict) else None
+    if isinstance(parent, dict):
+        concept_bucket = (parent.get('subItems') or {}).get(concept_name)
+        pairs = list(_invoice_pairs(concept_bucket))
+        if pairs:
+            return pairs
+    own = real_items.get(concept_name) if isinstance(real_items, dict) else None
+    if isinstance(own, dict):
+        pairs = list(_invoice_pairs(own.get('subItems') or {}))
+        if pairs:
+            return pairs
+    return []
+
+
+def build_production_cost_sheet(project):
+    """Rows shared by the cost-sheet viewer, the XLSX download, and the PDF."""
+    proposal = project.get_approved_proposal()
+    change_orders = BudgetEstimate.objects.filter(
+        project_id=project.id,
+        isChangeOrder=True,
+        change_order_detail__status='approved',
+    ).select_related('change_order_detail', 'id_related_budget').prefetch_related(
+        'materials',
+        'labors',
+        'contractors',
+        'misc_data',
+        'id_related_budget__materials',
+        'id_related_budget__labors',
+        'id_related_budget__contractors',
+        'id_related_budget__misc_data',
+    ).order_by('-date_created')
+    active_change_order = change_orders.first() if change_orders.exists() else None
+    budget = active_change_order if active_change_order else (proposal.budget if proposal else None)
+    data_preview = budget.dataPreview if budget and budget.dataPreview else []
+    budget_rows = _production_budget_rows(data_preview, change_orders)
+
+    real_cost = RealCostProject.objects.filter(project=project).first()
+    real_items = real_cost.items if real_cost and isinstance(real_cost.items, dict) else {}
+
+    sections = []
+    current = None
+    used_real_keys = set()
+    used_concepts = {}
+
+    def flush_extra_concepts(section):
+        if section is None:
+            return
+        parent = real_items.get(section['item']) if isinstance(real_items, dict) else None
+        if not isinstance(parent, dict):
+            return
+        seen = used_concepts.setdefault(section['item'], set())
+        for concept_name, bucket in (parent.get('subItems') or {}).items():
+            if concept_name in seen:
+                continue
+            seen.add(concept_name)
+            pairs = list(_invoice_pairs(bucket))
+            if not pairs:
+                continue
+            for description, data in pairs:
+                spent = _parse_money(data.get('costValue') if isinstance(data, dict) else 0)
+                section['spent'] += spent
+                section['lines'].append({
+                    'concept': concept_name,
+                    'description': description,
+                    'estimated': None,
+                    'spent': spent,
+                    'difference': None,
+                    'evidence_url': data.get('evidence_url') if isinstance(data, dict) else None,
+                })
+
+    def start_section(name, estimated):
+        nonlocal current
+        flush_extra_concepts(current)
+        current = {
+            'item': name,
+            'estimated': estimated,
+            'spent': Decimal('0'),
+            'lines': [],
+        }
+        sections.append(current)
+        used_real_keys.add(name)
+
+    for row in budget_rows:
+        kind = row.get('kind')
+        if kind in ('total', 'header'):
+            estimated = _parse_money(row.get('amount')) if kind == 'total' else Decimal('0')
+            start_section(row.get('name') or '', estimated)
+        elif kind == 'line':
+            if current is None:
+                start_section('Change order', Decimal('0'))
+            concept_name = row.get('name') or ''
+            concept_estimated = _parse_money(row.get('amount'))
+            current['estimated'] += concept_estimated
+            used_concepts.setdefault(current['item'], set()).add(concept_name)
+            _append_concept_lines(current, real_items, current['item'], concept_name, concept_estimated, used_real_keys)
+        elif kind == 'detail' and current is not None:
+            concept_name = row.get('name') or ''
+            used_concepts.setdefault(current['item'], set()).add(concept_name)
+            _append_concept_lines(
+                current,
+                real_items,
+                current['item'],
+                concept_name,
+                _concept_estimate(concept_name),
+                used_real_keys,
+            )
+
+    flush_extra_concepts(current)
+
+    for key, payload in real_items.items():
+        if key in used_real_keys or not isinstance(payload, dict):
+            continue
+        start_section(key, Decimal('0'))
+        invoices = list(_invoice_pairs(payload.get('subItems') or {}))
+        if not invoices and payload.get('total'):
+            invoices = [('', {'costValue': payload.get('total'), 'evidence_url': payload.get('evidence_url')})]
+        for description, data in invoices:
+            spent = _parse_money(data.get('costValue') if isinstance(data, dict) else 0)
+            current['spent'] += spent
+            current['lines'].append({
+                'concept': '',
+                'description': description,
+                'estimated': None,
+                'spent': spent,
+                'difference': None,
+                'evidence_url': (data or {}).get('evidence_url') if isinstance(data, dict) else None,
+            })
+
+    total_estimated = Decimal('0')
+    total_spent = Decimal('0')
+    for section in sections:
+        section['difference'] = section['estimated'] - section['spent']
+        total_estimated += section['estimated']
+        total_spent += section['spent']
+        previous_concept = None
+        for line in section['lines']:
+            concept = line.get('concept') or ''
+            line['concept_id'] = _concept_id(concept)
+            line['show_concept'] = bool(concept) and concept != previous_concept
+            previous_concept = concept
+
+    spent_rows = []
+    for section in sections:
+        for line in section['lines']:
+            if not line['spent']:
+                continue
+            concept = line.get('concept') or ''
+            spent_rows.append({
+                'item': section['item'],
+                'concept_id': line.get('concept_id') or '',
+                'concept': concept,
+                'description': line.get('description') or '',
+                'spent': line['spent'],
+                'evidence_url': line.get('evidence_url'),
+            })
+
+    customer = getattr(project, 'customer', None)
+    customer_name = ''
+    if customer is not None:
+        customer_name = customer.get_full_name() if hasattr(customer, 'get_full_name') else str(customer)
+
+    return {
+        'project': project,
+        'customer_name': customer_name,
+        'generated_on': timezone.localdate(),
+        'sections': sections,
+        'total_estimated': total_estimated,
+        'total_spent': total_spent,
+        'total_difference': total_estimated - total_spent,
+        'spent_rows': spent_rows,
+    }
+
+
+def _append_concept_lines(section, real_items, parent_name, concept_name, concept_estimated, used_real_keys):
+    invoices = _invoices_for(real_items, parent_name, concept_name)
+    if concept_name in real_items:
+        used_real_keys.add(concept_name)
+    if not invoices:
+        section['lines'].append({
+            'concept': concept_name,
+            'description': '',
+            'estimated': concept_estimated,
+            'spent': Decimal('0'),
+            'difference': None if concept_estimated is None else concept_estimated,
+            'evidence_url': None,
+        })
+        return
+    for index, (description, data) in enumerate(invoices):
+        spent = _parse_money(data.get('costValue') if isinstance(data, dict) else 0)
+        section['spent'] += spent
+        show_estimate = concept_estimated if index == 0 else None
+        section['lines'].append({
+            'concept': concept_name,
+            'description': description,
+            'estimated': show_estimate,
+            'spent': spent,
+            'difference': None,
+            'evidence_url': data.get('evidence_url') if isinstance(data, dict) else None,
+        })
 
 
 def user_may_close_production(user, project):
@@ -409,8 +665,237 @@ def production_project(request, project_id):
         'active_change_order': active_change_order,
         'orphaned_real_cost_keys': orphaned_real_cost_keys,
     })
-    
-    
+
+
+def _money(value):
+    return f"${_parse_money(value):,.2f}"
+
+
+def _sheet_filename(project, extension):
+    safe_name = re.sub(r'[^A-Za-z0-9]+', '-', project.project_name or 'project').strip('-')
+    return f'production-costs-{project.id}-{safe_name}.{extension}'[:120]
+
+
+@login_required
+def production_cost_sheet(request, project_id):
+    project = get_object_or_404(Project, pk=project_id)
+    return render(request, 'production_cost_sheet.html', build_production_cost_sheet(project))
+
+
+@login_required
+def production_cost_sheet_xlsx(request, project_id):
+    project = get_object_or_404(Project, pk=project_id)
+    sheet = build_production_cost_sheet(project)
+    content = _cost_sheet_xlsx(sheet)
+    response = HttpResponse(
+        content,
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    response['Content-Disposition'] = f'attachment; filename="{_sheet_filename(project, "xlsx")}"'
+    return response
+
+
+@login_required
+def production_cost_sheet_pdf(request, project_id):
+    project = get_object_or_404(Project, pk=project_id)
+    sheet = build_production_cost_sheet(project)
+    response = HttpResponse(_cost_sheet_pdf(sheet), content_type='application/pdf')
+    response['Content-Disposition'] = f'attachment; filename="{_sheet_filename(project, "pdf")}"'
+    return response
+
+
+def _cost_sheet_xlsx(sheet):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    workbook = Workbook()
+    ws = workbook.active
+    ws.title = 'Real costs'
+    project = sheet['project']
+    header_font = Font(bold=True, color='FFFFFF')
+    header_fill = PatternFill('solid', fgColor='1F4E79')
+    section_fill = PatternFill('solid', fgColor='FFF3CD')
+    total_fill = PatternFill('solid', fgColor='D1E7DD')
+    thin = Border(
+        left=Side(style='thin', color='D0D0D0'),
+        right=Side(style='thin', color='D0D0D0'),
+        top=Side(style='thin', color='D0D0D0'),
+        bottom=Side(style='thin', color='D0D0D0'),
+    )
+    money_format = '"$"#,##0.00'
+
+    ws['A1'] = 'Production real costs'
+    ws['A1'].font = Font(bold=True, size=16)
+    ws['A2'] = project.project_name
+    ws['A3'] = sheet['customer_name']
+    ws['A4'] = f"Status: {project.get_status_display() if hasattr(project, 'get_status_display') else project.status}"
+    ws['A5'] = f"Date: {sheet['generated_on'].strftime('%m/%d/%Y')}"
+
+    headers = ['Item', 'Concept', 'Invoice', 'Estimated', 'Spent', 'Difference', 'Evidence']
+    header_row = 7
+    for col, title in enumerate(headers, start=1):
+        cell = ws.cell(header_row, col, title)
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = Alignment(horizontal='center')
+        cell.border = thin
+
+    row_index = header_row + 1
+    for section in sheet['sections']:
+        for index, line in enumerate(section['lines']):
+            values = [
+                section['item'] if index == 0 else '',
+                line['concept'] if line.get('show_concept') else '',
+                line['description'],
+                float(line['estimated']) if line['estimated'] is not None else None,
+                float(line['spent']),
+                float(line['difference']) if line['difference'] is not None else None,
+                line['evidence_url'] or '',
+            ]
+            for col, value in enumerate(values, start=1):
+                cell = ws.cell(row_index, col, value)
+                cell.border = thin
+                if col in (4, 5, 6) and value is not None:
+                    cell.number_format = money_format
+            row_index += 1
+        subtotal = [
+            '',
+            '',
+            'Total',
+            float(section['estimated']),
+            float(section['spent']),
+            float(section['difference']),
+            '',
+        ]
+        for col, value in enumerate(subtotal, start=1):
+            cell = ws.cell(row_index, col, value)
+            cell.font = Font(bold=True)
+            cell.fill = section_fill
+            cell.border = thin
+            if col in (4, 5, 6):
+                cell.number_format = money_format
+        row_index += 1
+
+    totals = [
+        '',
+        '',
+        'Project total',
+        float(sheet['total_estimated']),
+        float(sheet['total_spent']),
+        float(sheet['total_difference']),
+        '',
+    ]
+    for col, value in enumerate(totals, start=1):
+        cell = ws.cell(row_index, col, value)
+        cell.font = Font(bold=True)
+        cell.fill = total_fill
+        cell.border = thin
+        if col in (4, 5, 6):
+            cell.number_format = money_format
+
+    widths = [28, 42, 32, 16, 16, 16, 28]
+    for index, width in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(index)].width = width
+    ws.auto_filter.ref = f'A{header_row}:G{row_index}'
+    ws.freeze_panes = 'A8'
+    ws.page_setup.orientation = 'landscape'
+    ws.page_setup.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.paperSize = ws.PAPERSIZE_TABLOID
+    ws.page_margins.left = 0.4
+    ws.page_margins.right = 0.4
+    ws.page_margins.top = 0.5
+    ws.page_margins.bottom = 0.5
+    ws.oddHeader.left.text = f"Real costs — {project.project_name}"
+    ws.oddFooter.center.text = "Page &P of &N"
+    ws.print_title_rows = '7:7'
+    ws.sheet_view.showGridLines = False
+    ws.sheet_view.zoomScale = 110
+
+    buffer = BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def _cost_sheet_pdf(sheet):
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import letter, landscape
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+
+    buffer = BytesIO()
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=landscape(letter),
+        leftMargin=24,
+        rightMargin=24,
+        topMargin=28,
+        bottomMargin=28,
+    )
+    styles = getSampleStyleSheet()
+    small = styles['Normal'].clone('CostSheetCell')
+    small.fontSize = 8
+    small.leading = 10
+    project = sheet['project']
+    story = [
+        Paragraph('Production real costs', styles['Title']),
+        Paragraph(project.project_name or '', styles['Heading2']),
+        Paragraph(
+            f"{sheet['customer_name']} · {project.status} · {sheet['generated_on'].strftime('%m/%d/%Y')}",
+            styles['Normal'],
+        ),
+        Spacer(1, 10),
+    ]
+    header = ['Item', 'Concept', 'Invoice', 'Estimated', 'Spent', 'Difference', 'Evidence']
+    data = [header]
+    for section in sheet['sections']:
+        for index, line in enumerate(section['lines']):
+            data.append([
+                Paragraph(html.escape(section['item'] or ''), small) if index == 0 else '',
+                Paragraph(html.escape(line['concept'] or ''), small) if line.get('show_concept') else '',
+                Paragraph(html.escape(line['description'] or ''), small),
+                '' if line['estimated'] is None else _money(line['estimated']),
+                _money(line['spent']),
+                '' if line['difference'] is None else _money(line['difference']),
+                Paragraph(html.escape(line['evidence_url'] or ''), small),
+            ])
+        data.append([
+            '',
+            '',
+            'Total',
+            _money(section['estimated']),
+            _money(section['spent']),
+            _money(section['difference']),
+            '',
+        ])
+    data.append([
+        '',
+        '',
+        'Project total',
+        _money(sheet['total_estimated']),
+        _money(sheet['total_spent']),
+        _money(sheet['total_difference']),
+        '',
+    ])
+    table = Table(data, repeatRows=1, colWidths=[90, 140, 110, 70, 70, 70, 90])
+    table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1F4E79')),
+        ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 0), (-1, -1), 8),
+        ('GRID', (0, 0), (-1, -1), 0.25, colors.HexColor('#D0D0D0')),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor('#D1E7DD')),
+        ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
+    ]))
+    story.append(table)
+    document.build(story)
+    return buffer.getvalue()
+
+
 @login_required
 def setDateInProduction(request, project_id, start_date, end_date):
     try:

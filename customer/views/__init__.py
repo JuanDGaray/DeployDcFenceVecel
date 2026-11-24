@@ -11,7 +11,7 @@ from .projects_views  import (  delete_budget, delete_invoice, duplicate_project
                                 view_budgetSimple, delete_budget,  edit_budget, delete_invoice, create_project, edit_project,
                                 project_history, close_project, cancel_proposal, cancel_project, cost_breakdown, change_proposal_budget)
 
-from .production_views import production, production_project, setDateInProduction, save_gantt_data, save_real_cost_by_items, update_project_production, close_production, update_real_cost_item, delete_real_cost_item
+from .production_views import production, production_project, setDateInProduction, save_gantt_data, save_real_cost_by_items, update_project_production, close_production, update_real_cost_item, delete_real_cost_item, production_cost_sheet, production_cost_sheet_xlsx, production_cost_sheet_pdf
 from .sales_manager_views import assign_sales_manager
 from .settings_views import settings, add_user_post, delete_user, update_user_roles
 from .bug_views import (

@@ -1,0 +1,265 @@
+{% extends "base.html" %}
+{% load custom_filters %}
+{% block title %}Real costs · {{ project.project_name }}{% endblock %}
+{% block extra_head %}
+<style>
+    .cost-sheet { font-size: 13px; }
+    .cost-sheet h1 { font-size: 1.05rem; letter-spacing: -0.01em; }
+    .cost-sheet .spent-toggle {
+        font-size: 11px;
+        line-height: 1;
+        padding: 3px 8px;
+        border-radius: 4px;
+        border: 1px solid #9aa8bd;
+        background: #fff;
+        color: #243044;
+    }
+    .cost-sheet .spent-toggle[aria-pressed="true"] {
+        background: #243044;
+        color: #fff;
+        border-color: #243044;
+    }
+    .sheet-table { font-size: 12px; color: #1c2430; border-collapse: separate; border-spacing: 0; }
+    .sheet-table thead th {
+        position: sticky;
+        top: 0;
+        background: #243044;
+        color: #fff;
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: .04em;
+        text-transform: uppercase;
+        border: 0;
+        padding: .4rem .55rem;
+        white-space: nowrap;
+    }
+    .sheet-table td {
+        padding: .28rem .55rem;
+        border-top: 1px solid #eef1f4;
+        vertical-align: top;
+    }
+    .sheet-table .money { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .sheet-table .item-name { font-weight: 600; white-space: nowrap; color: #142033; }
+    .sheet-table .concept-id { font-weight: 700; white-space: nowrap; color: #142033; }
+    .sheet-table .concept { color: #243044; max-width: 340px; }
+    .sheet-table tr.follow td { border-top-color: #f7f8fa; }
+    .sheet-table tr.follow .invoice { color: #4b5563; padding-left: .85rem; }
+    .sheet-table tr.section-start td { border-top: 1px solid #d5dbe3; }
+    .sheet-table tr.section-total td {
+        background: #f6f7f9;
+        font-weight: 600;
+        border-top: 1px solid #e1e5ea;
+        color: #1c2430;
+    }
+    .sheet-table tfoot td {
+        background: #eef6f1;
+        font-weight: 700;
+        border-top: 2px solid #c9ddd2;
+        padding-top: .45rem;
+        padding-bottom: .45rem;
+    }
+</style>
+{% endblock %}
+{% block content %}
+<div class="container-fluid px-3 py-3 cost-sheet">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+        <div>
+            <a href="{% url 'production_project' project.id %}" class="text-decoration-none" style="font-size:12px;">&larr; Back to production</a>
+            <h1 class="fw-semibold mb-0 mt-1">Production real costs</h1>
+            <p class="mb-0 fw-semibold">{{ project.project_name }}</p>
+            <p class="text-secondary mb-0 sheet-meta">
+                {{ customer_name }}
+                · {{ project.get_status_display }}
+                · {{ generated_on|date:"m/d/Y" }}
+            </p>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a href="{% url 'production_cost_sheet_xlsx' project.id %}" class="btn btn-sm btn-success">
+                <i class="bi bi-file-earmark-excel me-1"></i> Download XLSX
+            </a>
+            <a href="{% url 'production_cost_sheet_pdf' project.id %}" class="btn btn-sm btn-danger">
+                <i class="bi bi-file-earmark-pdf me-1"></i> Download PDF
+            </a>
+            <button type="button" class="btn btn-sm btn-outline-dark" id="copy-cost-sheet">
+                <i class="bi bi-clipboard me-1"></i> Copy
+            </button>
+        </div>
+    </div>
+
+    <div class="mb-1">
+        <button type="button" class="spent-toggle" id="toggle-spent-only" aria-pressed="false" onclick="toggleSpentOnly(this)">
+            Spent only
+        </button>
+    </div>
+
+    <div class="border rounded-2 bg-white" id="full-sheet">
+        <table class="table table-sm mb-0 sheet-table" id="cost-sheet-table">
+            <thead>
+                <tr>
+                    <th>Item</th>
+                    <th>Concept</th>
+                    <th>Invoice</th>
+                    <th class="text-end">Estimated</th>
+                    <th class="text-end">Spent</th>
+                    <th class="text-end">Difference</th>
+                    <th>Evidence</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for section in sections %}
+                    {% for line in section.lines %}
+                    <tr class="{% if forloop.first %}section-start{% else %}follow{% endif %}{% if not line.show_concept and line.concept %} follow{% endif %}">
+                        <td class="item-name">{% if forloop.first %}{{ section.item }}{% endif %}</td>
+                        <td class="concept">{% if line.show_concept %}{{ line.concept }}{% endif %}</td>
+                        <td class="invoice">{{ line.description }}</td>
+                        <td class="text-end money">{% if line.estimated is not None %}{{ line.estimated|currency_usd }}{% endif %}</td>
+                        <td class="text-end money">{% if line.spent %}{{ line.spent|currency_usd }}{% endif %}</td>
+                        <td class="text-end money">{% if line.difference is not None %}{{ line.difference|currency_usd }}{% endif %}</td>
+                        <td>
+                            {% if line.evidence_url %}
+                                {% if 'http' in line.evidence_url %}
+                                    <a href="{{ line.evidence_url }}" target="_blank" rel="noopener">Evidence</a>
+                                {% else %}
+                                    {{ line.evidence_url }}
+                                {% endif %}
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% empty %}
+                    <tr class="section-start">
+                        <td class="item-name">{{ section.item }}</td>
+                        <td colspan="6" class="text-secondary">No lines</td>
+                    </tr>
+                    {% endfor %}
+                    <tr class="section-total">
+                        <td></td>
+                        <td></td>
+                        <td>Total</td>
+                        <td class="text-end money">{{ section.estimated|currency_usd }}</td>
+                        <td class="text-end money">{{ section.spent|currency_usd }}</td>
+                        <td class="text-end money">{{ section.difference|currency_usd }}</td>
+                        <td></td>
+                    </tr>
+                {% empty %}
+                    <tr>
+                        <td colspan="7" class="text-center text-secondary py-4">No production costs for this project.</td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+            {% if sections %}
+            <tfoot>
+                <tr>
+                    <td colspan="3">Project total</td>
+                    <td class="text-end money">{{ total_estimated|currency_usd }}</td>
+                    <td class="text-end money">{{ total_spent|currency_usd }}</td>
+                    <td class="text-end money">{{ total_difference|currency_usd }}</td>
+                    <td></td>
+                </tr>
+            </tfoot>
+            {% endif %}
+        </table>
+    </div>
+
+    <div class="border rounded-2 bg-white d-none" id="spent-sheet">
+        <table class="table table-sm mb-0 sheet-table" id="spent-only-table">
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Item</th>
+                    <th>Concept</th>
+                    <th>Invoice</th>
+                    <th class="text-end">Spent</th>
+                    <th>Evidence</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for line in spent_rows %}
+                <tr class="{% if line.item or line.concept %}section-start{% else %}follow{% endif %}">
+                    <td class="concept-id">{{ line.concept_id }}</td>
+                    <td class="item-name">{{ line.item }}</td>
+                    <td class="concept">{{ line.concept }}</td>
+                    <td class="invoice">{{ line.description }}</td>
+                    <td class="text-end money">{{ line.spent|currency_usd }}</td>
+                    <td>
+                        {% if line.evidence_url %}
+                            {% if 'http' in line.evidence_url %}
+                                <a href="{{ line.evidence_url }}" target="_blank" rel="noopener">Evidence</a>
+                            {% else %}
+                                {{ line.evidence_url }}
+                            {% endif %}
+                        {% endif %}
+                    </td>
+                </tr>
+                {% empty %}
+                <tr>
+                    <td colspan="6" class="text-center text-secondary py-4">No spent costs for this project.</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+            {% if spent_rows %}
+            <tfoot>
+                <tr>
+                    <td colspan="4">Spent total</td>
+                    <td class="text-end money">{{ total_spent|currency_usd }}</td>
+                    <td></td>
+                </tr>
+            </tfoot>
+            {% endif %}
+        </table>
+    </div>
+</div>
+<script>
+function toggleSpentOnly(button) {
+    var spent = document.getElementById('spent-sheet');
+    var full = document.getElementById('full-sheet');
+    var showSpent = spent.classList.contains('d-none');
+    if (showSpent) {
+        spent.classList.remove('d-none');
+        full.classList.add('d-none');
+        button.setAttribute('aria-pressed', 'true');
+        button.textContent = 'Show all';
+    } else {
+        spent.classList.add('d-none');
+        full.classList.remove('d-none');
+        button.setAttribute('aria-pressed', 'false');
+        button.textContent = 'Spent only';
+    }
+}
+</script>
+{% endblock %}
+{% block extra_js %}
+<script>
+document.getElementById('copy-cost-sheet').addEventListener('click', async function () {
+    const button = this;
+    const spentOnly = document.getElementById('spent-sheet').classList.contains('d-none') === false;
+    const table = document.getElementById(spentOnly ? 'spent-only-table' : 'cost-sheet-table');
+    const rows = [];
+    table.querySelectorAll('tr').forEach(function (tr) {
+        const cells = [];
+        tr.querySelectorAll('th, td').forEach(function (cell) {
+            const link = cell.querySelector('a');
+            const text = (link ? link.href : cell.innerText).replace(/\s+/g, ' ').trim();
+            const span = parseInt(cell.getAttribute('colspan') || '1', 10);
+            cells.push(text);
+            for (let i = 1; i < span; i += 1) {
+                cells.push('');
+            }
+        });
+        if (cells.length) {
+            rows.push(cells.join('\t'));
+        }
+    });
+    const tsv = rows.join('\n');
+    const label = button.innerHTML;
+    try {
+        await navigator.clipboard.writeText(tsv);
+        button.innerHTML = '<i class="bi bi-check2 me-1"></i> Copied';
+    } catch (error) {
+        button.innerHTML = '<i class="bi bi-clipboard me-1"></i> Copy failed';
+    }
+    setTimeout(function () {
+        button.innerHTML = label;
+    }, 1600);
+});
+</script>
+{% endblock %}

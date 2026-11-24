@@ -24,7 +24,7 @@ from django.conf.urls.static import static
 from django.conf.urls import handler404
 from customer import utils
 from customer.views.projects_views import project_history
-from customer.views.production_views import close_production, toggle_post_close_real_costs
+from customer.views.production_views import close_production, toggle_post_close_real_costs, production_cost_sheet, production_cost_sheet_xlsx, production_cost_sheet_pdf
 
 
 handler404 = views.custom_404_view
@@ -44,6 +44,9 @@ urlpatterns = [
     path('projects/create/', views.create_project, name='create_project'),
     path('production/', views.production, name='production'),
     path('production/<int:project_id>', views.production_project, name='production_project'),
+    path('production/<int:project_id>/cost-sheet/', production_cost_sheet, name='production_cost_sheet'),
+    path('production/<int:project_id>/cost-sheet.xlsx', production_cost_sheet_xlsx, name='production_cost_sheet_xlsx'),
+    path('production/<int:project_id>/cost-sheet.pdf', production_cost_sheet_pdf, name='production_cost_sheet_pdf'),
     path('projects/<int:project_id>/', views.detail_project, name='detail_project'),
     path('projects/<int:project_id>/new_budget/', views.new_budget, name='new_budget'),
     path('projects/<int:project_id>/delete_project/<str:folder_root_value>/', views.delete_project, name='delete_project'),
