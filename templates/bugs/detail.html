@@ -2,6 +2,7 @@
 {% block title %}{{ bug.title }}{% endblock %}
 {% block content %}
 <div class="container-fluid p-4">
+    {% include "components/bug_payment_notice.html" %}
     <a href="/bugs/" class="text-decoration-none small">&larr; Back to reports</a>
     {% if created_now %}
     <div class="alert alert-success mt-3">Your report was sent. A developer has been notified.</div>

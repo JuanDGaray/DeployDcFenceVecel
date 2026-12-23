@@ -17,6 +17,7 @@
     }
 </style>
 <div class="container-fluid p-4">
+    {% include "components/bug_payment_notice.html" %}
     {% if messages %}
         {% for message in messages %}
         <div class="alert {% if message.tags == 'error' %}alert-danger{% else %}alert-{{ message.tags|default:'info' }}{% endif %}">{{ message }}</div>
