@@ -320,3 +320,35 @@ class Report(models.Model):
         verbose_name = 'Report'
         verbose_name_plural = 'Reports'
 
+
+class ProjectCostLineTag(models.Model):
+    """Label on one spent invoice. The line is identified by project, item, concept, and description."""
+    project = models.ForeignKey(
+        'customer.Project',
+        on_delete=models.CASCADE,
+        related_name='cost_line_tags',
+    )
+    item = models.CharField(max_length=500)
+    concept = models.CharField(max_length=800, blank=True, default='')
+    description = models.CharField(max_length=800, blank=True, default='')
+    name = models.CharField(max_length=80)
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='cost_line_tags',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['project', 'item', 'concept', 'description', 'name'],
+                name='unique_project_cost_line_tag',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.name} · {self.project_id}'
+

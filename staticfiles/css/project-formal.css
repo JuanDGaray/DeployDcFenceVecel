@@ -1,0 +1,160 @@
+/* Formal document treatment. Mechanics and status colors stay. */
+
+.project-file,
+.production-file {
+    color: #1c2430;
+}
+
+.project-file .rounded-4,
+.production-file .rounded-4,
+.project-file .rounded-3,
+.production-file .rounded-2 {
+    border-radius: 2px !important;
+}
+
+.project-file .shadow-sm,
+.production-file .shadow-sm {
+    box-shadow: none !important;
+}
+
+.project-file .border-4,
+.production-file .border-4,
+.project-file .border-2,
+.production-file .border-2 {
+    border-width: 1px !important;
+}
+
+.project-file .border-warning,
+.project-file .border-success.border-4 {
+    border-color: #d5dbe3 !important;
+}
+
+.project-file h4.position-absolute {
+    position: static !important;
+    transform: none !important;
+    display: block;
+    width: auto;
+    margin: 0 0 0.75rem !important;
+    padding: 0 0 0.4rem !important;
+    border: 0 !important;
+    border-bottom: 1px solid #d5dbe3 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    text-align: left !important;
+    font-size: 0.72rem;
+    font-weight: 650;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #5c6778;
+}
+
+.project-file .border-4 > .col-md-12.mt-4,
+.project-file .border-4 > .mt-4 {
+    margin-top: 0 !important;
+}
+
+.project-file .card-header,
+.production-file .card-header {
+    background: #f6f7f9 !important;
+    color: #1c2430 !important;
+    border-bottom: 1px solid #e1e6ec !important;
+}
+
+.project-file h1.card-header,
+.project-file .card-header h1,
+.production-file h2 {
+    font-size: 0.95rem !important;
+    font-weight: 650 !important;
+    letter-spacing: 0.01em;
+    text-transform: none;
+}
+
+.project-file .card-header.bg-warning,
+.project-file .card-header.bg-dark,
+.project-file .card-header.bg-info {
+    background: #f6f7f9 !important;
+    color: #1c2430 !important;
+}
+
+.project-file .table {
+    margin-bottom: 0;
+    font-size: 13px;
+}
+
+.project-file .table thead th,
+.production-file .table thead th {
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: #5c6778;
+    background: #f6f7f9;
+    border-bottom: 1px solid #d5dbe3;
+}
+
+.project-file .table-striped > tbody > tr:nth-of-type(odd) > * {
+    background-color: #fafbfc;
+}
+
+.project-file .btn,
+.production-file .btn {
+    border-radius: 2px !important;
+    font-weight: 600;
+}
+
+.project-file .btn.bg-primary,
+.project-file .btn.btn-primary {
+    background-color: #1e3a5f !important;
+    border-color: #1e3a5f !important;
+}
+
+.project-file .card {
+    border-color: #e1e6ec;
+    border-radius: 2px;
+}
+
+.project-file .card-body p.truncate,
+.project-file .bg-light.rounded-2 {
+    background: #f7f8fa !important;
+    border-color: #e1e6ec !important;
+    border-radius: 2px !important;
+}
+
+/* Production keeps green, red, and amber. Only the frame gets quieter. */
+.production-file .progress {
+    height: 16px !important;
+    border-radius: 2px !important;
+    margin: 0.5rem 1rem 1rem !important;
+    background: #e7f2ea;
+}
+
+.production-file .progress-bar {
+    font-size: 11px !important;
+    font-weight: 650;
+    line-height: 16px;
+}
+
+.production-file .bg-light.rounded-4,
+.production-file div.bg-light.mb-4 {
+    background: #fff !important;
+    border-color: #d5dbe3 !important;
+    padding: 1rem !important;
+}
+
+.production-file h2.fw-bold {
+    background: #f3f8f4 !important;
+    border-bottom: 1px solid #c9ddcf;
+    margin-bottom: 0.75rem !important;
+    padding: 0.65rem 0.85rem !important;
+}
+.production-file p.fs-4 {
+    font-size: 1.05rem !important;
+    border-radius: 2px !important;
+}
+
+.production-file .card.col-4,
+.production-file .card.col-6 {
+    border: 1px solid #d5dbe3;
+    border-radius: 2px;
+    box-shadow: none;
+}

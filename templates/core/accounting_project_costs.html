@@ -1,0 +1,334 @@
+{% extends "base.html" %}
+{% block title %}Project costs{% endblock %}
+{% block extra_head %}
+<style>
+    .acct-costs { font-size: 13px; }
+    .acct-costs h1 { font-size: 1.05rem; }
+    .acct-costs table { font-size: 12px; color: #1c2430; }
+    .acct-costs th {
+        background: #243044;
+        color: #fff;
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: .04em;
+        text-transform: uppercase;
+        white-space: nowrap;
+        padding: .4rem .55rem;
+        position: sticky;
+        top: 0;
+    }
+    .acct-costs td { padding: .28rem .55rem; border-top: 1px solid #eef1f4; vertical-align: top; }
+    .acct-costs .money { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .acct-costs .project-status {
+        display: block;
+        margin-top: 2px;
+        font-size: 11px;
+        font-weight: 500;
+        color: #5c6778;
+        letter-spacing: 0.02em;
+    }
+        background: #f4f6f8;
+        font-weight: 650;
+        border-top: 1px solid #d5dbe3;
+    }
+    .acct-costs tfoot td { background: #eef6f1; font-weight: 700; border-top: 2px solid #c9ddd2; }
+    .acct-costs .tag-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        margin: 0 4px 4px 0;
+        padding: 1px 6px;
+        border: 1px solid #c5d0dc;
+        border-radius: 2px;
+        background: #f7f8fa;
+        font-size: 11px;
+    }
+    .acct-costs .tag-chip button {
+        border: 0;
+        background: transparent;
+        padding: 0;
+        line-height: 1;
+        color: #6b7785;
+    }
+    .acct-costs .tag-form { display: flex; gap: 4px; margin-top: 4px; }
+    .acct-costs .tag-form input { width: 110px; font-size: 11px; padding: 1px 6px; }
+</style>
+{% endblock %}
+{% block content %}
+<div class="container-fluid px-3 py-3 acct-costs">
+    {% csrf_token %}
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+        <div>
+            <h1 class="fw-semibold mb-0">Project costs</h1>
+            <p class="text-secondary mb-0" style="font-size:12px;">Spent costs, grouped by project and ordered by start date.</p>
+        </div>
+        <div class="d-flex gap-2">
+            <a class="btn btn-sm btn-success" id="download-accounting-costs" href="/project-costs.xlsx">
+                <i class="bi bi-file-earmark-excel me-1"></i> Download XLSX
+            </a>
+            <button type="button" class="btn btn-sm btn-outline-dark" id="copy-accounting-costs">
+                <i class="bi bi-clipboard me-1"></i> Copy
+            </button>
+        </div>
+    </div>
+
+    <form class="d-flex flex-wrap gap-2 align-items-end mb-2" id="cost-filters">
+        <label class="small mb-0">
+            Search
+            <input type="search" class="form-control form-control-sm" name="q" placeholder="Project, customer, invoice, ID">
+        </label>
+        <label class="small mb-0">
+            From
+            <input type="date" class="form-control form-control-sm" name="date_from">
+        </label>
+        <label class="small mb-0">
+            To
+            <input type="date" class="form-control form-control-sm" name="date_to">
+        </label>
+        <label class="small mb-0">
+            Tag
+            <select class="form-select form-select-sm" name="tag" id="tag-filter">
+                <option value="">All tags</option>
+            </select>
+        </label>
+    </form>
+
+    <div class="border rounded-2 bg-white">
+        <table class="table table-sm mb-0" id="accounting-cost-table">
+            <thead>
+                <tr>
+                    <th>Start date</th>
+                    <th>Project</th>
+                    <th>Customer</th>
+                    <th>Item</th>
+                    <th>ID</th>
+                    <th>Concept</th>
+                    <th>Invoice</th>
+                    <th class="text-end">Spent</th>
+                    <th>Evidence</th>
+                    <th>Tags</th>
+                </tr>
+            </thead>
+            <tbody id="cost-groups">
+                <tr><td colspan="10" class="text-center text-secondary py-4">Loading costs…</td></tr>
+            </tbody>
+            <tfoot>
+                <tr>
+                    <td colspan="7">Total spent</td>
+                    <td class="text-end money" id="cost-total">$0.00</td>
+                    <td colspan="2"></td>
+                </tr>
+            </tfoot>
+        </table>
+    </div>
+</div>
+<script>
+const costState = { timer: null };
+
+function csrfToken() {
+    const input = document.querySelector('[name=csrfmiddlewaretoken]');
+    return input ? input.value : '';
+}
+
+function escapeHtml(value) {
+    return String(value == null ? '' : value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function money(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) {
+        return '';
+    }
+    return '$' + number.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function filterParams() {
+    const form = document.getElementById('cost-filters');
+    return new URLSearchParams(new FormData(form)).toString();
+}
+
+function tagChips(line, projectId) {
+    const chips = (line.tags || []).map(function (name) {
+        return '<span class="tag-chip"><span class="tag-name">' + escapeHtml(name) + '</span>'
+            + '<button type="button" class="remove-tag" data-name="' + escapeHtml(name) + '" aria-label="Remove tag">&times;</button></span>';
+    }).join('');
+    return '<div class="tag-list">' + chips + '</div>'
+        + '<form class="tag-form no-copy">'
+        + '<input type="text" name="name" maxlength="80" placeholder="Add tag" autocomplete="off">'
+        + '<button type="submit" class="btn btn-sm btn-outline-dark py-0">Add</button>'
+        + '<input type="hidden" name="project_id" value="' + projectId + '">'
+        + '<input type="hidden" name="item" value="' + escapeHtml(line.item) + '">'
+        + '<input type="hidden" name="concept" value="' + escapeHtml(line.concept) + '">'
+        + '<input type="hidden" name="description" value="' + escapeHtml(line.description) + '">'
+        + '</form>';
+}
+
+function renderGroups(payload) {
+    const body = document.getElementById('cost-groups');
+    const select = document.getElementById('tag-filter');
+    const selected = select.value;
+    select.innerHTML = '<option value="">All tags</option>' + (payload.tag_names || []).map(function (name) {
+        return '<option value="' + escapeHtml(name) + '">' + escapeHtml(name) + '</option>';
+    }).join('');
+    if ([...select.options].some(function (option) { return option.value === selected; })) {
+        select.value = selected;
+    }
+    document.getElementById('cost-total').textContent = money(payload.total_spent);
+    if (!payload.groups.length) {
+        body.innerHTML = '<tr><td colspan="10" class="text-center text-secondary py-4">No spent costs match these filters.</td></tr>';
+        return;
+    }
+    body.innerHTML = payload.groups.map(function (group) {
+        const head = '<tr class="group-head"><td>' + escapeHtml(group.start_date) + '</td>'
+            + '<td><a href="/production/' + group.project_id + '">' + escapeHtml(group.project_name) + '</a>'
+            + '<span class="project-status">' + escapeHtml(group.status || '') + '</span></td>'
+            + '<td>' + escapeHtml(group.customer_name) + '</td>'
+            + '<td colspan="4">' + group.lines.length + ' invoices</td>'
+            + '<td class="text-end money">' + money(group.spent) + '</td><td colspan="2"></td></tr>';
+        const lines = group.lines.map(function (line) {
+            let evidence = '';
+            if (line.evidence_url) {
+                evidence = line.evidence_url.indexOf('http') === 0
+                    ? '<a href="' + escapeHtml(line.evidence_url) + '" target="_blank" rel="noopener">Evidence</a>'
+                    : escapeHtml(line.evidence_url);
+            }
+            return '<tr><td></td><td></td><td></td>'
+                + '<td>' + escapeHtml(line.item) + '</td>'
+                + '<td class="fw-semibold">' + escapeHtml(line.concept_id) + '</td>'
+                + '<td>' + escapeHtml(line.concept) + '</td>'
+                + '<td>' + escapeHtml(line.description) + '</td>'
+                + '<td class="text-end money">' + money(line.spent) + '</td>'
+                + '<td>' + evidence + '</td>'
+                + '<td class="tags-cell">' + tagChips(line, group.project_id) + '</td></tr>';
+        }).join('');
+        return head + lines;
+    }).join('');
+}
+
+async function loadCosts() {
+    const response = await fetch('/project-costs/data/?' + filterParams(), { headers: { 'Accept': 'application/json' } });
+    if (!response.ok) {
+        document.getElementById('cost-groups').innerHTML = '<tr><td colspan="10" class="text-center text-danger py-4">Could not load costs.</td></tr>';
+        return;
+    }
+    renderGroups(await response.json());
+}
+
+async function saveTag(url, form, tagName) {
+    const payload = {
+        project_id: form.project_id.value,
+        item: form.item.value,
+        concept: form.concept.value,
+        description: form.description.value,
+        name: tagName || form.name.value,
+    };
+    const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'X-CSRFToken': csrfToken(),
+        },
+        body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+        return;
+    }
+    const data = await response.json();
+    const cell = form.closest('.tags-cell');
+    const line = {
+        item: payload.item,
+        concept: payload.concept,
+        description: payload.description,
+        tags: data.tags || [],
+    };
+    cell.innerHTML = tagChips(line, payload.project_id);
+    const select = document.getElementById('tag-filter');
+    (data.tags || []).forEach(function (name) {
+        if (![...select.options].some(function (option) { return option.value === name; })) {
+            const option = document.createElement('option');
+            option.value = name;
+            option.textContent = name;
+            select.appendChild(option);
+        }
+    });
+}
+
+document.getElementById('cost-filters').addEventListener('input', function (event) {
+    if (event.target.name !== 'q') {
+        return;
+    }
+    clearTimeout(costState.timer);
+    costState.timer = setTimeout(loadCosts, 250);
+});
+document.getElementById('cost-filters').addEventListener('change', function (event) {
+    if (event.target.name === 'q') {
+        return;
+    }
+    loadCosts();
+});
+
+document.getElementById('cost-groups').addEventListener('submit', function (event) {
+    const form = event.target.closest('.tag-form');
+    if (!form) {
+        return;
+    }
+    event.preventDefault();
+    if (!form.name.value.trim()) {
+        return;
+    }
+    saveTag('/project-costs/tags/', form);
+});
+
+document.getElementById('cost-groups').addEventListener('click', function (event) {
+    const button = event.target.closest('.remove-tag');
+    if (!button) {
+        return;
+    }
+    const form = button.closest('.tags-cell').querySelector('.tag-form');
+    saveTag('/project-costs/tags/remove/', form, button.dataset.name);
+});
+
+document.getElementById('download-accounting-costs').addEventListener('click', function () {
+    this.href = '/project-costs.xlsx?' + filterParams();
+});
+
+document.getElementById('copy-accounting-costs').addEventListener('click', async function () {
+    const button = this;
+    const table = document.getElementById('accounting-cost-table');
+    const lines = [];
+    table.querySelectorAll('tr').forEach(function (tr) {
+        const cells = [];
+        tr.querySelectorAll('th, td').forEach(function (cell) {
+            const copy = cell.cloneNode(true);
+            copy.querySelectorAll('.no-copy').forEach(function (node) { node.remove(); });
+            const link = copy.querySelector('a');
+            const text = (link && link.getAttribute('href') && link.getAttribute('href').indexOf('http') === 0
+                ? link.href
+                : copy.innerText).replace(/\s+/g, ' ').trim();
+            const span = parseInt(cell.getAttribute('colspan') || '1', 10);
+            cells.push(text);
+            for (let i = 1; i < span; i += 1) {
+                cells.push('');
+            }
+        });
+        if (cells.length) {
+            lines.push(cells.join('\t'));
+        }
+    });
+    const label = button.innerHTML;
+    try {
+        await navigator.clipboard.writeText(lines.join('\n'));
+        button.innerHTML = '<i class="bi bi-check2 me-1"></i> Copied';
+    } catch (error) {
+        button.innerHTML = '<i class="bi bi-clipboard me-1"></i> Copy failed';
+    }
+    setTimeout(function () { button.innerHTML = label; }, 1600);
+});
+
+loadCosts();
+</script>
+{% endblock %}

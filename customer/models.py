@@ -1130,3 +1130,25 @@ class BugHistory(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+
+
+class BugSubmissionLock(models.Model):
+    """Single row. A developer turns this on to pause new bug reports for non-payment."""
+    active = models.BooleanField(default=False)
+    since_date = models.DateField(default='2026-12-15')
+    payment_url = models.URLField(
+        max_length=500,
+        blank=True,
+        default='https://whop.com/kode-universe/dc-fence-monthly-technical-support/',
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='bug_submission_locks',
+    )
+
+    def __str__(self):
+        return 'Bug submissions paused' if self.active else 'Bug submissions open'

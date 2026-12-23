@@ -1,0 +1,94 @@
+{% if bug_uploads_blocked %}
+<section class="bug-paywall{% if compact %} bug-paywall--compact{% endif %}" role="status">
+    <div class="bug-paywall__mark" aria-hidden="true">
+        <i class="bi bi-credit-card-2-front"></i>
+    </div>
+    <div class="bug-paywall__copy">
+        <div class="bug-paywall__kicker">Outstanding payment</div>
+        <h2 class="bug-paywall__title">Bug reporting is paused</h2>
+        <p class="bug-paywall__text">{{ bug_upload_block_message }}</p>
+        {% if bug_payment_url %}
+        <div class="bug-paywall__pay">
+            <a class="bug-paywall__button" href="{{ bug_payment_url }}" target="_blank" rel="noopener noreferrer">Pay now</a>
+            <a class="bug-paywall__url" href="{{ bug_payment_url }}" target="_blank" rel="noopener noreferrer">{{ bug_payment_url }}</a>
+        </div>
+        {% endif %}
+    </div>
+</section>
+{% endif %}
+<style>
+    .bug-paywall {
+        display: flex;
+        gap: 1rem;
+        align-items: flex-start;
+        margin: 0 0 1.25rem;
+        padding: 1.15rem 1.25rem;
+        background: #f7f4ee;
+        border: 1px solid #e4dccb;
+        border-left: 4px solid #8a6a32;
+        color: #1c2430;
+    }
+    .bug-paywall__mark {
+        flex: 0 0 42px;
+        width: 42px;
+        height: 42px;
+        display: grid;
+        place-items: center;
+        background: #1c2430;
+        color: #f4efe4;
+        font-size: 1.15rem;
+    }
+    .bug-paywall__kicker {
+        font-size: 0.72rem;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: #8a6a32;
+        margin-bottom: 0.2rem;
+    }
+    .bug-paywall__title {
+        font-size: 1.15rem;
+        font-weight: 700;
+        margin: 0 0 0.35rem;
+        color: #1c2430;
+    }
+    .bug-paywall__text {
+        margin: 0;
+        color: #3d4654;
+        line-height: 1.5;
+    }
+    .bug-paywall__pay {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.75rem;
+        margin-top: 0.9rem;
+    }
+    .bug-paywall__button {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.45rem 0.95rem;
+        background: #1c2430;
+        color: #fff;
+        text-decoration: none;
+        font-weight: 600;
+        font-size: 0.9rem;
+    }
+    .bug-paywall__button:hover {
+        background: #2c3848;
+        color: #fff;
+    }
+    .bug-paywall__url {
+        color: #1c2430;
+        font-size: 0.85rem;
+        word-break: break-all;
+    }
+    .bug-paywall--compact {
+        margin: 0;
+        border-left-width: 3px;
+        padding: 1rem;
+    }
+    .bug-paywall--compact .bug-paywall__title {
+        font-size: 1rem;
+    }
+</style>

@@ -25,13 +25,27 @@ from django.conf.urls import handler404
 from customer import utils
 from customer.views.projects_views import project_history
 from customer.views.production_views import close_production, toggle_post_close_real_costs, production_cost_sheet, production_cost_sheet_xlsx, production_cost_sheet_pdf
+from accounting.views.project_costs import (
+    project_costs,
+    project_costs_data,
+    project_costs_xlsx,
+    project_cost_tag_add,
+    project_cost_tag_remove,
+)
 
 
 handler404 = views.custom_404_view
 
 urlpatterns = [
     path('', views.home, name='home'),
-    path('accounting/', include('accounting.urls')), 
+    path('accounting/', include('accounting.urls')),
+    # Project cost panel and its AJAX endpoints.
+    path('project-costs/', project_costs, name='project-costs'),
+    path('project-costs/data/', project_costs_data, name='project-costs-data'),
+    # Workbook uses the same filters as the table.
+    path('project-costs.xlsx', project_costs_xlsx, name='project-costs-xlsx'),
+    path('project-costs/tags/', project_cost_tag_add, name='project-costs-tag-add'),
+    path('project-costs/tags/remove/', project_cost_tag_remove, name='project-costs-tag-remove'), 
     path('', include('customer.urls')), 
     path('analytics/', include('analytics.urls')),
     path('admin/', admin.site.urls),
@@ -104,6 +118,7 @@ urlpatterns = [
     path('settings/', settings_view, name='settings'),
     path('bugs/', views.bug_list, name='bug_list'),
     path('bugs/create/', views.bug_create, name='bug_create'),
+    path('bugs/payment-lock/', views.bug_toggle_payment_lock, name='bug_toggle_payment_lock'),
     path('bugs/attachments/<int:attachment_id>/', views.bug_attachment, name='bug_attachment'),
     path('bugs/<int:bug_id>/', views.bug_detail, name='bug_detail'),
     path('bugs/<int:bug_id>/status/', views.bug_update_status, name='bug_update_status'),

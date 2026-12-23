@@ -1,7 +1,10 @@
 from urllib.parse import urlparse
 
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError
+from django.core.validators import URLValidator
 from django.db.models import Q
 from django.http import HttpResponse, JsonResponse, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
@@ -14,6 +17,7 @@ from ..models import (
     BugComment,
     BugHistory,
     BugReport,
+    BugSubmissionLock,
     Notification,
 )
 
@@ -38,6 +42,56 @@ def user_can_manage_bugs(user):
         or user.is_staff
         or user.groups.filter(name__in=["DEVELOPER", "ADMIN"]).exists()
     )
+
+
+def user_can_pause_bug_uploads(user):
+    if not user.is_authenticated:
+        return False
+    return user.is_superuser or user.groups.filter(name="DEVELOPER").exists()
+
+
+DEFAULT_BUG_PAYMENT_URL = "https://whop.com/kode-universe/dc-fence-monthly-technical-support/"
+
+
+def _bug_lock():
+    lock, _created = BugSubmissionLock.objects.get_or_create(
+        pk=1,
+        defaults={"payment_url": DEFAULT_BUG_PAYMENT_URL},
+    )
+    if not lock.payment_url:
+        lock.payment_url = DEFAULT_BUG_PAYMENT_URL
+        lock.save(update_fields=["payment_url"])
+    return lock
+
+
+_ENGLISH_MONTHS = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+
+def _clean_payment_url(value):
+    url = (value or "").strip()
+    if not url:
+        return ""
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    URLValidator()(url)
+    return url
+
+
+def bug_lock_context():
+    lock = _bug_lock()
+    since = f"{_ENGLISH_MONTHS[lock.since_date.month - 1]} {lock.since_date.day}, {lock.since_date.year}"
+    return {
+        "bug_uploads_blocked": lock.active,
+        "bug_payment_url": lock.payment_url or DEFAULT_BUG_PAYMENT_URL,
+        "bug_payment_since": since,
+        "bug_upload_block_message": (
+            f"Bug reporting is paused because of an outstanding payment since {since}. "
+            "New reports cannot be submitted until the payment is resolved."
+        ),
+    }
 
 
 def _developers():
@@ -182,6 +236,8 @@ def bug_list(request):
             "date_to": date_to,
             "q": query,
         },
+        "can_pause_bug_uploads": user_can_pause_bug_uploads(request.user),
+        "bug_lock": _bug_lock(),
     })
 
 
@@ -193,6 +249,13 @@ def bug_create(request):
     page_url = _clean_page_url(request.POST.get("page_url") or request.META.get("HTTP_REFERER"))
     urgency = request.POST.get("urgency") or BugReport.URGENCY_MEDIUM
     is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest"
+
+    lock = bug_lock_context()
+    if lock["bug_uploads_blocked"]:
+        message = lock["bug_upload_block_message"]
+        if is_ajax:
+            return JsonResponse({"error": message}, status=403)
+        return redirect("/bugs/")
 
     if not title or not description:
         message = "Title and description are required."
@@ -414,3 +477,30 @@ def bug_checklist_delete(request, bug_id, item_id):
     done = bug.checklist_items.filter(is_done=True).count()
     total = bug.checklist_items.count()
     return JsonResponse({"success": True, "done": done, "total": total})
+
+
+@login_required
+@require_POST
+def bug_toggle_payment_lock(request):
+    if not user_can_pause_bug_uploads(request.user):
+        return HttpResponseForbidden("Only a developer can pause bug submissions.")
+    lock = _bug_lock()
+    action = request.POST.get("action") or ""
+
+    if action == "resume":
+        lock.active = False
+    elif action in ("pause", "save"):
+        try:
+            payment_url = _clean_payment_url(request.POST.get("payment_url"))
+        except ValidationError:
+            messages.error(request, "Enter a valid payment link, starting with https://.")
+            return redirect("/bugs/")
+        lock.payment_url = payment_url or DEFAULT_BUG_PAYMENT_URL
+        if action == "pause":
+            lock.active = True
+    else:
+        return redirect("/bugs/")
+
+    lock.updated_by = request.user
+    lock.save(update_fields=["active", "payment_url", "updated_by", "updated_at"])
+    return redirect("/bugs/")
